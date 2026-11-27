@@ -10,8 +10,33 @@ public struct AccountSettings: Codable, Equatable, Sendable {
     public var maxActiveTrades: Int = 5
     /// Live price refresh interval in seconds (0 = manual only).
     public var refreshSeconds: Int = 60
+    /// Kite Connect API key (the secret lives in the Keychain).
+    public var kiteAPIKey: String = ""
+    /// Set capital from Kite funds + cost of Kite-linked trades on every sync.
+    public var capitalFromKite: Bool = false
+    /// Create trades for Kite holdings that aren't tracked yet.
+    public var kiteAutoAdd: Bool = true
+    /// Symbols Kite sync must not import or update (e.g. long-term holdings).
+    public var kiteIgnored: [String] = []
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case capital, riskPercent, maxActiveTrades, refreshSeconds, kiteAPIKey, capitalFromKite, kiteAutoAdd, kiteIgnored
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AccountSettings()
+        capital = try c.decodeIfPresent(Double.self, forKey: .capital) ?? d.capital
+        riskPercent = try c.decodeIfPresent(Double.self, forKey: .riskPercent) ?? d.riskPercent
+        maxActiveTrades = try c.decodeIfPresent(Int.self, forKey: .maxActiveTrades) ?? d.maxActiveTrades
+        refreshSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshSeconds) ?? d.refreshSeconds
+        kiteAPIKey = try c.decodeIfPresent(String.self, forKey: .kiteAPIKey) ?? ""
+        capitalFromKite = try c.decodeIfPresent(Bool.self, forKey: .capitalFromKite) ?? false
+        kiteAutoAdd = try c.decodeIfPresent(Bool.self, forKey: .kiteAutoAdd) ?? true
+        kiteIgnored = try c.decodeIfPresent([String].self, forKey: .kiteIgnored) ?? []
+    }
 
     public var riskPerTrade: Double { capital * riskPercent / 100 }
 }
@@ -32,14 +57,41 @@ public struct Trade: Codable, Identifiable, Equatable, Sendable {
     public var entryDate: Date
     public var exitDate: Date?
     public var notes: String
+    /// Quantity / buy price come from Kite and are kept in sync.
+    public var kiteLinked: Bool
 
     public init(id: UUID = UUID(), symbol: String, name: String = "", buyPrice: Double, stopLoss: Double,
                 target: Double, quantity: Int, sellPrice: Double? = nil, entryDate: Date = Date(),
-                exitDate: Date? = nil, notes: String = "") {
+                exitDate: Date? = nil, notes: String = "", kiteLinked: Bool = false) {
         self.id = id; self.symbol = symbol; self.name = name; self.buyPrice = buyPrice
         self.stopLoss = stopLoss; self.target = target; self.quantity = quantity
         self.sellPrice = sellPrice; self.entryDate = entryDate; self.exitDate = exitDate; self.notes = notes
+        self.kiteLinked = kiteLinked
     }
+
+    enum CodingKeys: String, CodingKey {
+        case id, symbol, name, buyPrice, stopLoss, target, quantity, sellPrice, entryDate, exitDate, notes, kiteLinked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        symbol = try c.decode(String.self, forKey: .symbol)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        buyPrice = try c.decode(Double.self, forKey: .buyPrice)
+        stopLoss = try c.decodeIfPresent(Double.self, forKey: .stopLoss) ?? 0
+        target = try c.decodeIfPresent(Double.self, forKey: .target) ?? 0
+        quantity = try c.decode(Int.self, forKey: .quantity)
+        sellPrice = try c.decodeIfPresent(Double.self, forKey: .sellPrice)
+        entryDate = try c.decodeIfPresent(Date.self, forKey: .entryDate) ?? Date()
+        exitDate = try c.decodeIfPresent(Date.self, forKey: .exitDate)
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        kiteLinked = try c.decodeIfPresent(Bool.self, forKey: .kiteLinked) ?? false
+    }
+
+    /// Imported Kite trades may not have an SL / target yet (0 = not set).
+    public var hasStopLoss: Bool { stopLoss > 0 }
+    public var hasTarget: Bool { target > 0 }
 
     public var status: TradeStatus { (sellPrice ?? 0) > 0 ? .closed : .active }
     public var qty: Double { Double(quantity) }
@@ -50,11 +102,12 @@ public struct Trade: Codable, Identifiable, Equatable, Sendable {
     /// Margin used = Qty × Buy.
     public var marginUsed: Double { qty * buyPrice }
     /// Loss if SL hits (negative number, like the sheet).
-    public var maxLoss: Double { (stopLoss - buyPrice) * qty }
-    /// Profit if target hits.
-    public var maxProfit: Double { (target - buyPrice) * qty }
+    /// Positive when the SL has been trailed above the buy price (locked-in profit). 0 when no SL is set.
+    public var maxLoss: Double { hasStopLoss ? (stopLoss - buyPrice) * qty : 0 }
+    /// Profit if target hits (0 when no target is set).
+    public var maxProfit: Double { hasTarget ? (target - buyPrice) * qty : 0 }
     /// Reward : risk of the plan.
-    public var plannedRR: Double? { slPoints > 0 ? (target - buyPrice) / slPoints : nil }
+    public var plannedRR: Double? { hasStopLoss && hasTarget && slPoints > 0 ? (target - buyPrice) / slPoints : nil }
 
     /// Realized P/L for a closed trade.
     public var realizedPL: Double? { sellPrice.flatMap { $0 > 0 ? ($0 - buyPrice) * qty : nil } }
@@ -87,8 +140,8 @@ public struct Trade: Codable, Identifiable, Equatable, Sendable {
     public enum Alert: Sendable { case stopLossHit, targetHit }
     public func alert(cmp: Double?) -> Alert? {
         guard status == .active, let cmp, cmp > 0 else { return nil }
-        if cmp <= stopLoss { return .stopLossHit }
-        if cmp >= target { return .targetHit }
+        if hasStopLoss, cmp <= stopLoss { return .stopLossHit }
+        if hasTarget, cmp >= target { return .targetHit }
         return nil
     }
 }
@@ -137,6 +190,8 @@ public struct PortfolioSummary: Equatable, Sendable {
     public var unrealizedPL: Double = 0
     public var maxRisk: Double = 0
     public var maxProfit: Double = 0
+    /// Active trades with no stop loss (excluded from max risk).
+    public var tradesWithoutStopLoss = 0
     public var wins = 0
     public var losses = 0
     public var winRate: Double = 0
@@ -156,6 +211,7 @@ public struct PortfolioSummary: Equatable, Sendable {
         unrealizedPL = active.reduce(0) { $0 + ($1.unrealizedPL(cmp: quotes[$1.symbol]?.price) ?? 0) }
         maxRisk = active.reduce(0) { $0 + $1.maxLoss }
         maxProfit = active.reduce(0) { $0 + $1.maxProfit }
+        tradesWithoutStopLoss = active.filter { !$0.hasStopLoss }.count
         let winPLs = closed.filter { $0.result == .win }.compactMap(\.realizedPL)
         let lossPLs = closed.filter { $0.result == .loss }.compactMap(\.realizedPL)
         wins = winPLs.count

@@ -14,6 +14,16 @@ final class AppStore {
     var priceError: String?
     var stockListInfo = ""
 
+    // Kite (Zerodha)
+    var kiteSession: KiteSession?
+    var kiteSecretSaved = false
+    var kiteHoldings: [KiteHolding] = []
+    var kitePositions: [KitePosition] = []
+    var kiteMargins: KiteMargins?
+    var kiteLastSync: Date?
+    var kiteSyncing = false
+    var kiteMessage: String?
+
     @ObservationIgnored private var loading = true
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
@@ -36,6 +46,7 @@ final class AppStore {
         load()
         loading = false
         loadStockList()
+        loadKiteState()
         startAutoRefresh()
     }
 
@@ -59,7 +70,12 @@ final class AppStore {
         if quotes[trade.symbol] == nil { Task { await refresh(symbols: [trade.symbol]) } }
     }
 
-    func delete(_ ids: Set<UUID>) { trades.removeAll { ids.contains($0.id) } }
+    /// Deleting an active Kite-linked trade also stops Kite sync from re-importing that stock.
+    func delete(_ ids: Set<UUID>) {
+        let linked = trades.filter { ids.contains($0.id) && $0.kiteLinked && $0.status == .active }.map(\.symbol)
+        for sym in linked where !settings.kiteIgnored.contains(sym) { settings.kiteIgnored.append(sym) }
+        trades.removeAll { ids.contains($0.id) }
+    }
 
     // MARK: Persistence
 
@@ -73,7 +89,7 @@ final class AppStore {
         }
     }
 
-    private func save() {
+    func save() {
         guard !loading else { return }
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? enc.encode(SaveFile(settings: settings, trades: trades, quotes: quotes)) {
@@ -87,12 +103,14 @@ final class AppStore {
         refreshTask?.cancel()
         let secs = settings.refreshSeconds
         refreshTask = Task { [weak self] in
+            await self?.syncKiteIfDue()
             await self?.refresh()
             guard secs > 0 else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(secs))
                 if Task.isCancelled { break }
                 await self?.refresh()
+                await self?.syncKiteIfDue()
             }
         }
     }

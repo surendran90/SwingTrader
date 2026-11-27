@@ -2,7 +2,7 @@ import SwiftUI
 import SwingTraderCore
 
 enum TradeFilter: String, CaseIterable, Identifiable {
-    case active = "Active", closed = "Closed", all = "All"
+    case active = "Active", closed = "Closed", all = "All", kite = "Kite"
     var id: String { rawValue }
 }
 
@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var closing: Trade?
     @State private var showSettings = false
     @State private var confirmDelete = false
+    @State private var showKiteLogin = false
 
     private var rows: [Trade] {
         store.trades
@@ -27,6 +28,7 @@ struct ContentView: View {
                 case .active: $0.status == .active
                 case .closed: $0.status == .closed
                 case .all: true
+                case .kite: false
                 }
             }
             .sorted { $0.entryDate > $1.entryDate }
@@ -43,16 +45,21 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 260)
+                .frame(width: 340)
                 Spacer()
                 statusLine
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
-            tradeTable
+            if filter == .kite {
+                KitePortfolioView(showLogin: $showKiteLogin, showSettings: $showSettings)
+            } else {
+                tradeTable
+            }
         }
         .toolbar {
             ToolbarItemGroup {
+                KiteToolbarButton(showLogin: $showKiteLogin, showSettings: $showSettings)
                 Button { showSettings = true } label: { Label("Capital", systemImage: "indianrupeesign.circle").labelStyle(.titleAndIcon) }
                     .help("Capital & risk settings")
                 Button { editor = EditorRequest(trade: nil) } label: { Label("New Trade", systemImage: "plus").labelStyle(.titleAndIcon) }
@@ -68,9 +75,13 @@ struct ContentView: View {
                 HStack { Spacer(); Button("Done") { showSettings = false }.keyboardShortcut(.defaultAction) }
             }
             .padding(20)
-            .frame(width: 440)
+            .frame(width: 520, height: 640)
         }
+        .sheet(isPresented: $showKiteLogin) { KiteLoginSheet() }
         .confirmationDialog("Delete \(selection.count) trade(s)?", isPresented: $confirmDelete) {
+            if store.trades.contains(where: { selection.contains($0.id) && $0.kiteLinked && $0.status == .active }) {
+                Text("Kite-synced stocks will be ignored by future Kite syncs (undo in Settings).")
+            }
             Button("Delete", role: .destructive) { store.delete(selection); selection = [] }
         }
     }
@@ -103,7 +114,14 @@ struct ContentView: View {
             Group {
             TableColumn("Script") { (t: Trade) in
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(t.symbol).fontWeight(.semibold)
+                    HStack(spacing: 4) {
+                        Text(t.symbol).fontWeight(.semibold)
+                        if t.kiteLinked {
+                            Text("KITE").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(Color.orange.opacity(0.18), in: Capsule()).foregroundStyle(.orange)
+                                .help("Qty & buy price synced from Zerodha Kite")
+                        }
+                    }
                     Text(t.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -111,13 +129,17 @@ struct ContentView: View {
             TableColumn("CMP") { (t: Trade) in CMPCell(trade: t, quote: store.quotes[t.symbol]) }.width(min: 90, ideal: 110)
             TableColumn("Buy") { (t: Trade) in Text(Fmt.price(t.buyPrice)).monospacedDigit() }.width(min: 70, ideal: 80)
             TableColumn("Stop Loss") { (t: Trade) in
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(Fmt.price(t.stopLoss)).monospacedDigit()
-                    Text("\(Fmt.price(t.slPoints)) pts").font(.caption).foregroundStyle(.secondary)
+                if t.hasStopLoss {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(Fmt.price(t.stopLoss)).monospacedDigit()
+                        Text("\(Fmt.price(t.slPoints)) pts").font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Set SL").foregroundStyle(.orange)
                 }
             }
             .width(min: 80, ideal: 90)
-            TableColumn("Target") { (t: Trade) in Text(Fmt.price(t.target)).monospacedDigit() }.width(min: 70, ideal: 80)
+            TableColumn("Target") { (t: Trade) in Text(t.hasTarget ? Fmt.price(t.target) : "—").monospacedDigit() }.width(min: 70, ideal: 80)
             TableColumn("Qty") { (t: Trade) in Text(Fmt.int(t.quantity)).monospacedDigit() }.width(min: 50, ideal: 60)
             }
             Group {
@@ -130,7 +152,9 @@ struct ContentView: View {
                 }
             }
             .width(min: 90, ideal: 110)
-            TableColumn("Max Loss") { (t: Trade) in Text(Fmt.inr(t.maxLoss)).monospacedDigit().foregroundStyle(.red) }
+            TableColumn("Max Loss") { (t: Trade) in
+                Text(t.hasStopLoss ? Fmt.inr(t.maxLoss) : "—").monospacedDigit().foregroundStyle(Color.pl(t.maxLoss))
+            }
                 .width(min: 80, ideal: 95)
             TableColumn("Max Profit") { (t: Trade) in Text(Fmt.inr(t.maxProfit)).monospacedDigit().foregroundStyle(.green) }
                 .width(min: 80, ideal: 95)
@@ -236,7 +260,8 @@ struct SummaryHeader: View {
                 StatCard("Margin Used", Fmt.inr(s.marginUsed))
                 StatCard("Capital Avail.", Fmt.inr(s.capitalAvailable), color: s.capitalAvailable < 0 ? .red : nil)
                 StatCard("Unrealized P/L", Fmt.inr(s.unrealizedPL, sign: true), color: .pl(s.unrealizedPL))
-                StatCard("Max Risk", Fmt.inr(s.maxRisk), color: .red, detail: "if all SL hit")
+                StatCard("Max Risk", Fmt.inr(s.maxRisk), color: .red,
+                         detail: s.tradesWithoutStopLoss > 0 ? "\(s.tradesWithoutStopLoss) trade(s) without SL" : "if all SL hit")
                 StatCard("Max Profit", Fmt.inr(s.maxProfit), color: .green, detail: "if all targets hit")
                 StatCard("Net P/L (Booked)", Fmt.inr(s.realizedPL, sign: true), color: .pl(s.realizedPL))
                 StatCard("Wins", "\(s.wins)", color: .green)
@@ -278,6 +303,10 @@ struct AccountSettingsView: View {
         Form {
             Section("Account") {
                 TextField("Capital (Funds) ₹", value: $store.settings.capital, format: .number)
+                    .disabled(store.settings.capitalFromKite)
+                if store.settings.capitalFromKite {
+                    Text("Synced from Kite: available funds + cost of Kite-linked trades.").font(.caption).foregroundStyle(.secondary)
+                }
                 TextField("Max risk % per trade", value: $store.settings.riskPercent, format: .number)
                 LabeledContent("Risk per trade", value: Fmt.inr(store.settings.riskPerTrade))
                 Stepper("Max active trades: \(store.settings.maxActiveTrades)",
@@ -293,6 +322,7 @@ struct AccountSettingsView: View {
                 LabeledContent("Stock list", value: store.stockListInfo)
                 Button("Update NSE stock list now") { Task { await store.updateStockList() } }
             }
+            KiteSettingsSection()
         }
         .formStyle(.grouped)
     }

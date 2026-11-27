@@ -53,19 +53,21 @@ struct TradeEditorView: View {
     private var sell: Double? { Fmt.parse(sellText) }
 
     private var draft: Trade? {
-        guard let stock, let buy, buy > 0, let stopLoss, stopLoss > 0, stopLoss < buy,
+        // Editing allows a trailed SL above the buy price.
+        guard let stock, let buy, buy > 0, let stopLoss, stopLoss > 0, stopLoss < buy || original != nil,
               let target, target > buy, let qty, qty > 0 else { return nil }
         return Trade(id: original?.id ?? UUID(), symbol: stock.symbol, name: stock.name, buyPrice: buy,
                      stopLoss: stopLoss, target: target, quantity: qty,
                      sellPrice: (sell ?? 0) > 0 ? sell : nil, entryDate: entryDate,
-                     exitDate: (sell ?? 0) > 0 ? exitDate : nil, notes: notes)
+                     exitDate: (sell ?? 0) > 0 ? exitDate : nil, notes: notes,
+                     kiteLinked: original?.kiteLinked ?? false)
     }
 
     private var validationMessage: String? {
         if stock == nil { return "Choose a script" }
         guard let buy, buy > 0 else { return "Enter buy price" }
         guard let sl = stopLoss else { return "Enter stop loss" }
-        if sl >= buy { return "Stop loss must be below buy price" }
+        if sl >= buy, original == nil { return "Stop loss must be below buy price" }
         if sl <= 0 { return "Stop loss must be above 0" }
         guard let t = target else { return "Enter target" }
         if t <= buy { return "Target must be above buy price" }
@@ -187,8 +189,8 @@ struct TradeEditorView: View {
         stock = store.stock(t.symbol) ?? NSEStock(symbol: t.symbol, name: t.name)
         cmp = store.cmp(t.symbol)
         buyText = Fmt.input(t.buyPrice)
-        slText = Fmt.input(t.stopLoss)
-        targetText = Fmt.input(t.target)
+        slText = t.hasStopLoss ? Fmt.input(t.stopLoss) : ""
+        targetText = t.hasTarget ? Fmt.input(t.target) : ""
         qtyText = String(t.quantity)
         entryDate = t.entryDate
         sellText = Fmt.input(t.sellPrice)

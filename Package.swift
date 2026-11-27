@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "SwingTrader",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("15.0")],
     products: [
         .executable(name: "SwingTrader", targets: ["SwingTrader"]),
         .library(name: "SwingTraderCore", targets: ["SwingTraderCore"]),
