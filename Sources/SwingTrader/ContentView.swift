@@ -36,7 +36,7 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SummaryHeader(showSettings: $showSettings)
+            SummaryHeader()
                 .padding()
             Divider()
             HStack {
@@ -60,8 +60,7 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup {
                 KiteToolbarButton(showLogin: $showKiteLogin, showSettings: $showSettings)
-                Button { showSettings = true } label: { Label("Capital", systemImage: "indianrupeesign.circle").labelStyle(.titleAndIcon) }
-                    .help("Capital & risk settings")
+                NotesButton()
                 Button { editor = EditorRequest(trade: nil) } label: { Label("New Trade", systemImage: "plus").labelStyle(.titleAndIcon) }
                     .keyboardShortcut("n", modifiers: .command)
                     .help("New trade (⌘N)")
@@ -109,34 +108,18 @@ struct ContentView: View {
         .foregroundStyle(.secondary)
     }
 
-    private var tradeTable: some View {
+    /// Active and All: live-price columns.
+    private var openTable: some View {
         Table(rows, selection: $selection) {
             Group {
             TableColumn("Script") { (t: Trade) in
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Text(t.symbol).fontWeight(.semibold)
-                        if t.kiteLinked {
-                            Text("KITE").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 1)
-                                .background(Color.orange.opacity(0.18), in: Capsule()).foregroundStyle(.orange)
-                                .help("Qty & buy price synced from Zerodha Kite")
-                        }
-                    }
-                    Text(t.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+                ScriptCell(trade: t)
             }
             .width(min: 140, ideal: 190)
             TableColumn("CMP") { (t: Trade) in CMPCell(trade: t, quote: store.quotes[t.symbol]) }.width(min: 90, ideal: 110)
             TableColumn("Buy") { (t: Trade) in Text(Fmt.price(t.buyPrice)).monospacedDigit() }.width(min: 70, ideal: 80)
             TableColumn("Stop Loss") { (t: Trade) in
-                if t.hasStopLoss {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(Fmt.price(t.stopLoss)).monospacedDigit()
-                        Text("\(Fmt.price(t.slPoints)) pts").font(.caption).foregroundStyle(.secondary)
-                    }
-                } else {
-                    Text("Set SL").foregroundStyle(.orange)
-                }
+                StopLossCell(trade: t)
             }
             .width(min: 80, ideal: 90)
             TableColumn("Target") { (t: Trade) in Text(t.hasTarget ? Fmt.price(t.target) : "—").monospacedDigit() }.width(min: 70, ideal: 80)
@@ -145,11 +128,7 @@ struct ContentView: View {
             Group {
             TableColumn("Margin") { (t: Trade) in Text(Fmt.inr(t.marginUsed)).monospacedDigit() }.width(min: 90, ideal: 110)
             TableColumn("Net P/L") { (t: Trade) in
-                let pl = t.netPL(cmp: store.cmp(t.symbol))
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(Fmt.inr(pl, sign: true)).monospacedDigit().foregroundStyle(Color.pl(pl))
-                    Text(Fmt.pct(t.plPercent(cmp: store.cmp(t.symbol)))).font(.caption).foregroundStyle(Color.pl(pl))
-                }
+                NetPLCell(trade: t, cmp: store.cmp(t.symbol))
             }
             .width(min: 90, ideal: 110)
             TableColumn("Max Loss") { (t: Trade) in
@@ -161,6 +140,30 @@ struct ContentView: View {
             TableColumn("R:R") { (t: Trade) in Text(Fmt.ratio(t.plannedRR)).monospacedDigit() }.width(min: 60, ideal: 70)
             TableColumn("Status") { (t: Trade) in StatusBadge(trade: t, cmp: store.cmp(t.symbol)) }.width(min: 70, ideal: 90)
             }
+        }
+    }
+
+    /// Closed: what the trade was sold for, without live-price and planned profit/loss columns.
+    private var closedTable: some View {
+        Table(rows, selection: $selection) {
+            TableColumn("Script") { (t: Trade) in ScriptCell(trade: t) }.width(min: 140, ideal: 190)
+            TableColumn("Buy") { (t: Trade) in Text(Fmt.price(t.buyPrice)).monospacedDigit() }.width(min: 70, ideal: 80)
+            TableColumn("Sell") { (t: Trade) in Text(Fmt.price(t.sellPrice)).monospacedDigit().fontWeight(.medium) }
+                .width(min: 70, ideal: 80)
+            TableColumn("Stop Loss") { (t: Trade) in StopLossCell(trade: t) }.width(min: 80, ideal: 90)
+            TableColumn("Target") { (t: Trade) in Text(t.hasTarget ? Fmt.price(t.target) : "—").monospacedDigit() }
+                .width(min: 70, ideal: 80)
+            TableColumn("Qty") { (t: Trade) in Text(Fmt.int(t.quantity)).monospacedDigit() }.width(min: 50, ideal: 60)
+            TableColumn("Margin") { (t: Trade) in Text(Fmt.inr(t.marginUsed)).monospacedDigit() }.width(min: 90, ideal: 110)
+            TableColumn("Net P/L") { (t: Trade) in NetPLCell(trade: t, cmp: nil) }.width(min: 90, ideal: 110)
+            TableColumn("R:R") { (t: Trade) in Text(Fmt.ratio(t.plannedRR)).monospacedDigit() }.width(min: 60, ideal: 70)
+            TableColumn("Status") { (t: Trade) in StatusBadge(trade: t, cmp: nil) }.width(min: 70, ideal: 90)
+        }
+    }
+
+    private var tradeTable: some View {
+        Group {
+            if filter == .closed { closedTable } else { openTable }
         }
         .contextMenu(forSelectionType: UUID.self) { ids in
             if ids.count == 1, let t = store.trades.first(where: { $0.id == ids.first }) {
@@ -186,6 +189,51 @@ struct ContentView: View {
                     Button("New Trade") { editor = EditorRequest(trade: nil) }
                 }
             }
+        }
+    }
+}
+
+struct ScriptCell: View {
+    let trade: Trade
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 4) {
+                Text(trade.symbol).fontWeight(.semibold)
+                if trade.kiteLinked {
+                    Text("KITE").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.18), in: Capsule()).foregroundStyle(.orange)
+                        .help("Qty & buy price synced from Zerodha Kite")
+                }
+            }
+            Text(trade.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+}
+
+struct StopLossCell: View {
+    let trade: Trade
+    var body: some View {
+        if trade.hasStopLoss {
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(Fmt.price(trade.stopLoss)).monospacedDigit()
+                Text("\(Fmt.price(trade.slPoints)) pts").font(.caption).foregroundStyle(.secondary)
+            }
+        } else if trade.status == .active {
+            Text("Set SL").foregroundStyle(.orange)
+        } else {
+            Text("—")
+        }
+    }
+}
+
+struct NetPLCell: View {
+    let trade: Trade
+    let cmp: Double?
+    var body: some View {
+        let pl = trade.netPL(cmp: cmp)
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(Fmt.inr(pl, sign: true)).monospacedDigit().foregroundStyle(Color.pl(pl))
+            Text(Fmt.pct(trade.plPercent(cmp: cmp))).font(.caption).foregroundStyle(Color.pl(pl))
         }
     }
 }
@@ -240,7 +288,6 @@ struct StatusBadge: View {
 
 struct SummaryHeader: View {
     @Environment(AppStore.self) private var store
-    @Binding var showSettings: Bool
 
     var body: some View {
         let s = store.summary
@@ -248,10 +295,8 @@ struct SummaryHeader: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Swing Trade — Equity").font(.title2.bold())
                 Spacer()
-                Button { showSettings = true } label: {
-                    Text("Capital \(Fmt.inr(s.capital)) · Risk \(Fmt.pct(store.settings.riskPercent, sign: false))/trade")
-                }
-                .buttonStyle(.link)
+                Text("Capital \(Fmt.inr(s.capital)) · Risk \(Fmt.pct(store.settings.riskPercent, sign: false))/trade")
+                    .foregroundStyle(.secondary)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 7), spacing: 10) {
                 StatCard("Risk / Trade", Fmt.inr(s.riskPerTrade))

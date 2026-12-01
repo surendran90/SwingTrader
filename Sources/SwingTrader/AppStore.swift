@@ -24,6 +24,11 @@ final class AppStore {
     var kiteSyncing = false
     var kiteMessage: String?
 
+    // Notes
+    private(set) var notes: [IdeaNote] = []
+    var noteDraft = ""
+    private(set) var notesError: String?
+
     @ObservationIgnored private var loading = true
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
@@ -40,11 +45,13 @@ final class AppStore {
         return dir
     }()
     private var dataURL: URL { Self.supportDir.appendingPathComponent("trades.json") }
+    private var notesURL: URL { Self.supportDir.appendingPathComponent("notes.json") }
     private var stockCacheURL: URL { Self.supportDir.appendingPathComponent("EQUITY_L.csv") }
 
     init() {
         load()
         loading = false
+        notes = NotesFile.load(from: notesURL)
         loadStockList()
         loadKiteState()
         startAutoRefresh()
@@ -75,6 +82,38 @@ final class AppStore {
         let linked = trades.filter { ids.contains($0.id) && $0.kiteLinked && $0.status == .active }.map(\.symbol)
         for sym in linked where !settings.kiteIgnored.contains(sym) { settings.kiteIgnored.append(sym) }
         trades.removeAll { ids.contains($0.id) }
+    }
+
+    // MARK: Notes
+
+    func addNote() {
+        let text = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        notes.insert(IdeaNote(text: text), at: 0)
+        noteDraft = ""
+        saveNotes()
+    }
+
+    func updateNote(_ id: UUID, text: String) {
+        guard let i = notes.firstIndex(where: { $0.id == id }), notes[i].text != text else { return }
+        notes[i].text = text
+        saveNotes()
+    }
+
+    func deleteNote(_ id: UUID) {
+        notes.removeAll { $0.id == id }
+        saveNotes()
+    }
+
+    func restoreNote(_ note: IdeaNote) {
+        notes.append(note)
+        notes.sort { $0.created > $1.created }
+        saveNotes()
+    }
+
+    private func saveNotes() {
+        do { try NotesFile.save(notes, to: notesURL); notesError = nil }
+        catch { notesError = "Couldn't save notes: \(error.localizedDescription)" }
     }
 
     // MARK: Persistence
